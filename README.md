@@ -78,6 +78,7 @@ cf d1 migrations apply d74276a3-ba64-4a2e-97e5-27c6cf7b8473           # remote D
 | `0002_beta_allowlist.sql` | `beta_allowlist` (seeded with `kanyembat25@gmail.com`) |
 | `0003_corpus_documents.sql` | `corpus_documents`, `corpus_chunks` |
 | `0004_candidate_profile.sql` | `candidate_profile` (Phase 1a: profile fields + `provenance` JSON) |
+| `0005_corpus_graph.sql` | `corpus_entities`, `corpus_relations` (Phase 1b: entity graph with confidence/status/evidence) |
 
 > `cf` needs its own auth: run `cf auth login`, or set `CLOUDFLARE_API_TOKEN`.
 
@@ -107,14 +108,17 @@ cf d1 migrations apply d74276a3-ba64-4a2e-97e5-27c6cf7b8473           # remote D
 ## Personal corpus (RAG over your own documents)
 
 - Page: `/corpus` — upload documents, see them listed, and ask questions with citations.
-- `POST /api/corpus/upload` (multipart `file`, 15 MB cap, per-user via `CORPUS` R2 key `corpus/<email>/...`):
+- `POST /api/corpus/upload` (multipart `file`, 15 MB cap, per-user via `CORPUS` R2 key `corpus/<email>/...`), which calls `indexDocument` (`web/app/lib/indexing.ts`) so upload and re-index share one pipeline:
   1. store the original in R2 (`CORPUS`),
   2. convert to markdown with Workers AI `env.AI.toMarkdown` (PDF/DOCX/HTML/…; `.txt`/`.md` are read directly) and drop the PDF `## Metadata` preamble,
   3. chunk to ~1200 chars with 150-char overlap (`web/app/lib/corpus.ts`),
   4. embed with `@cf/baai/bge-base-en-v1.5` (768 dims) and upsert into `VECTORS` as `"<emailPrefix>-<documentId>-<chunkIndex>"`,
-  5. save the chunk text in D1 (`corpus_chunks`) and mark the document `indexed`.
-- `GET /api/corpus/documents` lists the signed-in user's documents with status, chunk count and size.
-- `POST /api/corpus/query` `{ question }` → embeds the question, queries `VECTORS` (`topK: 50`), keeps only this user's vectors (hashed email prefix), joins the top 5 chunks from D1, and answers with `@cf/meta/llama-3.3-70b-instruct-fp8-fast` (`max_tokens: 512`, `temperature: 0.2`) citing excerpts like `[1]`.
+  5. save the chunk text in D1 (`corpus_chunks`),
+  6. run the entity-graph extraction pass (see Phase 1b below) and mark the document `indexed`.
+- `GET /api/corpus/documents` lists the signed-in user's documents with status, chunk count and size, plus `graph: { entities, relations, inferred }` for the signed-in user.
+- `DELETE /api/corpus/documents/:id` removes the R2 original, the vectors, the chunk rows, the document's graph edges and any node left orphaned; `POST /api/corpus/documents/:id` re-indexes one document from its stored original (the Retry / Re-index buttons on `/corpus`) — idempotent, it purges that document's vectors, chunks and graph rows first. The re-index action lives on the collection item rather than a `/retry` sub-route because this vinext build does not dispatch `POST` to nested dynamic-then-static paths.
+- `POST /api/corpus/query` `{ question }` → `retrieve()` (`web/app/lib/retrieve.ts`): embed the question, query `VECTORS` (`topK: 50`), keep only this user's vectors (hashed email prefix), join the top 5 chunks from D1, pull their graph edges, expand one hop, rerank the candidates with `@cf/baai/bge-reranker-base`, then answer from the top 6 chunks plus the graph facts with `@cf/meta/llama-3.1-8b-instruct-fp8-fast`, citing excerpts like `[1]` and facts like `[fact 1]`. The response returns `sources` (vector + rerank scores, `viaGraph`) and `facts` (confidence, `EXTRACTED`/`INFERRED`, evidence, hop).
+- Image-only PDFs (scans with no text layer) extract only a title line, so they are indexed as one tiny chunk and produce no graph facts — OCR is not implemented.
 - Vectorize is eventually consistent: a freshly uploaded document becomes searchable after roughly a minute. Until then the query endpoint replies with a "try again shortly" message instead of an empty answer.
 - Dev shares the **remote** `vakomana-vectors` index and Workers AI with production, but uses a local D1. Vectors written while testing locally therefore have no matching `corpus_chunks` rows in production D1; if they are left behind they can crowd out the real chunks in `topK: 50` and every query answers "Vector matches had no stored text". After wiping local dev data, clear them too:
 
@@ -122,6 +126,16 @@ cf d1 migrations apply d74276a3-ba64-4a2e-97e5-27c6cf7b8473           # remote D
   cf vectorize vectors list --index-name vakomana-vectors --result-count 100
   cf vectorize vectors bulk-delete --index-name vakomana-vectors --ids <id> [<id> ...]
   ```
+
+## Entity graph + hybrid retrieval (Phase 1b/1c)
+
+- Tables: `corpus_entities` and `corpus_relations` (`web/migrations/0005_corpus_graph.sql`). Entities are unique on `(email, type, normalised_name)`, so the same skill / employer / qualification merges across documents. Every relation carries `confidence` (0–1), `status` (`EXTRACTED` = stated verbatim, `INFERRED` = deduced), `evidence_chunk_id` and the verbatim `evidence` quote — the machine-readable basis of the transparent-intent bar.
+- Extraction: `web/app/lib/graph.ts` — one batched 8B JSON-mode pass per document over up to 24 chunks / 9 000 chars against closed vocabularies (12 entity types, 14 predicates, `docs/PLAN.md` §3). The model returns a flat `facts` array and the nodes are derived from the `(type, name)` pairs each fact carries, because the nested entities/relations shape made the 8B loop over entity ids until it ran out of output tokens. Unknown types/predicates, `→ PERSON` edges (only `self` is a person in a personal corpus) and malformed items are dropped, and a reply truncated at `max_tokens` still yields the complete facts it emitted.
+- The graph pass is best-effort: if it fails the document is still indexed and the reason comes back as `graphError` in the upload / re-index response instead of failing the request.
+- Documents indexed before Phase 1b hold no graph rows until they are re-indexed — press **Re-index** on `/corpus` (or `POST /api/corpus/documents/:id`). Each run purges that document's vectors, chunks and graph rows first, so it is safe to repeat.
+- Retrieval v2: `web/app/lib/retrieve.ts` exports `retrieve(email, question)`, shared by corpus chat and later by Tailor / Advisor / Interview. Steps: embed → `VECTORS.query({ topK: 50 })` → keep this user's prefix → join `corpus_chunks` → 5 seed chunks → seed relations on those chunks → 1-hop expansion through `corpus_relations` → rerank with `@cf/baai/bge-reranker-base` → top 6 chunks + up to 12 graph facts.
+- `/corpus` renders the transparency tags: each source as `[n] filename (#chunk)` with rerank + vector score and a `via graph` marker for graph-linked chunks; each fact as `[fact n] subject -[PREDICATE]→ object` with an `EXTRACTED` / `INFERRED · 87%` badge, a `1-hop` marker and the quoted evidence. A summary line reports vector matches, graph-linked chunks and whether the reranker ran.
+- Known limitation: extraction precision on transcript-style documents is 8B-grade — module titles and course codes can land as `SKILL` nodes. The filtering above removes the obvious nonsense, not the noise.
 
 ## Candidate profile — Profiler + transparent intent (Phase 1a)
 
@@ -136,4 +150,4 @@ cf d1 migrations apply d74276a3-ba64-4a2e-97e5-27c6cf7b8473           # remote D
 
 See `VAKOMANA_JOBS_OS.md` (v4.3) for the full plan: KYC gate, personal corpus, CV tailor, job hunter, anticipatory modeling, and interview prep.
 
-`docs/STATUS.md` cross-references that plan against what is live today: Day 1 (KYC gate) and Day 2 (personal corpus) are shipped, and the Phase 1a candidate profile (fields + provenance + Profiler agent, `0004_candidate_profile.sql`) is in the tree; Days 3–6 (hunter, tailor, forecast board, interview prep) and the upskilling/economics modules are still to be built, together with the schema and scraper runtime they need. The step-by-step plan for that work is `docs/PLAN.md`.
+`docs/STATUS.md` cross-references that plan against what is live today: Day 1 (KYC gate) and Day 2 (personal corpus) are shipped, and Phase 1 is complete — the candidate profile (fields + provenance + Profiler agent, `0004_candidate_profile.sql`), the corpus entity graph and the corpus delete/re-index lifecycle (`0005_corpus_graph.sql`) and retrieval v2 with confidence tags; Days 3–6 (hunter, tailor, forecast board, interview prep) and the upskilling/economics modules are still to be built, together with the schema and scraper runtime they need. The step-by-step plan for that work is `docs/PLAN.md`.

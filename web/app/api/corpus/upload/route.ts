@@ -1,18 +1,9 @@
 import { env } from "cloudflare:workers";
-import {
-  chunkText,
-  emailPrefix,
-  embedTexts,
-  extractText,
-  guessMimeType,
-  safeFilename,
-  vectorId,
-} from "../../../lib/corpus";
+import { guessMimeType, safeFilename } from "../../../lib/corpus";
+import { indexDocument } from "../../../lib/indexing";
 import { getSessionEmail } from "../../../lib/session";
 
 const MAX_BYTES = 15 * 1024 * 1024; // 15 MB per document
-const UPSERT_BATCH = 100; // vectors per Vectorize upsert call
-const CHUNK_INSERT_BATCH = 50; // statements per D1 batch
 
 export async function POST(request: Request) {
   const email = await getSessionEmail(request);
@@ -57,45 +48,7 @@ export async function POST(request: Request) {
   const documentId = Number(inserted.meta.last_row_id);
 
   try {
-    const text = (await extractText(filename, bytes, mimeType)).trim();
-    if (!text) throw new Error("No text could be extracted from this file");
-
-    const chunks = chunkText(text);
-    if (chunks.length === 0) throw new Error("No chunks produced from extracted text");
-
-    const prefix = await emailPrefix(email);
-    const vectors = await embedTexts(chunks);
-
-    for (let i = 0; i < chunks.length; i += UPSERT_BATCH) {
-      await env.VECTORS.upsert(
-        chunks.slice(i, i + UPSERT_BATCH).map((_, offset) => {
-          const index = i + offset;
-          return {
-            id: vectorId(prefix, documentId, index),
-            values: vectors[index],
-            metadata: { email, document_id: documentId, chunk_index: index, filename },
-          };
-        }),
-      );
-    }
-
-    const statements = chunks.map((content, index) =>
-      env.DB.prepare(
-        `INSERT INTO corpus_chunks (document_id, email, chunk_index, vector_id, content)
-         VALUES (?, ?, ?, ?, ?)`,
-      ).bind(documentId, email, index, vectorId(prefix, documentId, index), content),
-    );
-    for (let i = 0; i < statements.length; i += CHUNK_INSERT_BATCH) {
-      await env.DB.batch(statements.slice(i, i + CHUNK_INSERT_BATCH));
-    }
-
-    await env.DB.prepare(
-      `UPDATE corpus_documents SET status = 'indexed', char_count = ?, chunk_count = ?, error = NULL
-       WHERE id = ?`,
-    )
-      .bind(text.length, chunks.length, documentId)
-      .run();
-
+    const result = await indexDocument({ email, documentId, filename, bytes, mimeType });
     return Response.json(
       {
         ok: true,
@@ -103,8 +56,11 @@ export async function POST(request: Request) {
           id: documentId,
           filename,
           status: "indexed",
-          chars: text.length,
-          chunks: chunks.length,
+          chars: result.chars,
+          chunks: result.chunks,
+          entities: result.graph.entities,
+          relations: result.graph.relations,
+          graphError: result.graphError,
         },
       },
       { status: 201 },

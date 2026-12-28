@@ -15,11 +15,33 @@ interface CorpusDocument {
 }
 
 interface Source {
+  index: number;
   documentId: number;
   filename: string;
   chunkIndex: number;
-  score: number;
+  vectorScore: number;
+  rerankScore: number | null;
+  viaGraph: boolean;
   preview: string;
+}
+
+interface GraphFact {
+  index: number;
+  subject: string;
+  subjectType: string;
+  predicate: string;
+  object: string;
+  objectType: string;
+  confidence: number;
+  status: string;
+  evidence: string | null;
+  hop: 0 | 1;
+}
+
+interface GraphStats {
+  entities: number;
+  relations: number;
+  inferred: number;
 }
 
 interface QueryResponse {
@@ -28,6 +50,8 @@ interface QueryResponse {
   answerError?: string | null;
   message?: string;
   sources: Source[];
+  facts?: GraphFact[];
+  retrieval?: { vectorMatches: number; reranked: boolean; graphChunks: number };
   error?: string;
 }
 
@@ -45,6 +69,9 @@ export default function CorpusPage() {
   const [sessionEmail, setSessionEmail] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [documents, setDocuments] = useState<CorpusDocument[]>([]);
+  const [graphStats, setGraphStats] = useState<GraphStats | null>(null);
+  const [busyDocumentId, setBusyDocumentId] = useState<number | null>(null);
+  const [documentMessage, setDocumentMessage] = useState("");
   const [uploading, setUploading] = useState(false);
   const [uploadMessage, setUploadMessage] = useState("");
   const [uploadFailed, setUploadFailed] = useState(false);
@@ -56,8 +83,12 @@ export default function CorpusPage() {
   const loadDocuments = useCallback(async () => {
     const response = await fetch("/api/corpus/documents");
     if (!response.ok) return;
-    const json = (await response.json()) as { documents: CorpusDocument[] };
+    const json = (await response.json()) as {
+      documents: CorpusDocument[];
+      graph?: GraphStats;
+    };
     setDocuments(json.documents ?? []);
+    setGraphStats(json.graph ?? null);
   }, []);
 
   useEffect(() => {
@@ -96,11 +127,20 @@ export default function CorpusPage() {
         const json = (await response.json()) as {
           ok?: boolean;
           error?: string;
-          document?: { chunks?: number; chars?: number };
+          document?: {
+            chunks?: number;
+            chars?: number;
+            entities?: number;
+            relations?: number;
+            graphError?: string | null;
+          };
         };
         if (!response.ok || !json.ok) throw new Error(json.error ?? "Upload failed");
         notes.push(
-          `${file.name}: indexed (${json.document?.chunks ?? 0} chunks, ${json.document?.chars ?? 0} chars) — searchable in about a minute`,
+          `${file.name}: indexed (${json.document?.chunks ?? 0} chunks, ${json.document?.chars ?? 0} chars, ` +
+            `${json.document?.entities ?? 0} entities, ${json.document?.relations ?? 0} relations)` +
+            `${json.document?.graphError ? ` — graph: ${json.document.graphError}` : ""}` +
+            " — searchable in about a minute",
         );
       } catch (error) {
         setUploadFailed(true);
@@ -111,6 +151,51 @@ export default function CorpusPage() {
     await loadDocuments();
     setUploading(false);
     setUploadMessage(notes.join(" · "));
+  }
+
+  async function handleDelete(document: CorpusDocument) {
+    const confirmed = window.confirm(
+      `Delete "${document.filename}"? Its stored file, chunks, vectors and graph rows are removed too.`,
+    );
+    if (!confirmed) return;
+
+    setBusyDocumentId(document.id);
+    setDocumentMessage("");
+    try {
+      const response = await fetch(`/api/corpus/documents/${document.id}`, { method: "DELETE" });
+      const json = (await response.json()) as { error?: string };
+      if (!response.ok) throw new Error(json.error ?? "Delete failed");
+      setDocumentMessage(`Deleted ${document.filename}.`);
+      await loadDocuments();
+    } catch (error) {
+      setDocumentMessage(error instanceof Error ? error.message : "Delete failed");
+    } finally {
+      setBusyDocumentId(null);
+    }
+  }
+
+  async function handleRetry(document: CorpusDocument) {
+    setBusyDocumentId(document.id);
+    setDocumentMessage(`Re-indexing ${document.filename}…`);
+    try {
+      const response = await fetch(`/api/corpus/documents/${document.id}`, {
+        method: "POST",
+      });
+      const json = (await response.json()) as {
+        error?: string;
+        document?: { chunks?: number; entities?: number; relations?: number };
+      };
+      if (!response.ok) throw new Error(json.error ?? "Retry failed");
+      setDocumentMessage(
+        `${document.filename}: re-indexed (${json.document?.chunks ?? 0} chunks, ` +
+          `${json.document?.entities ?? 0} entities, ${json.document?.relations ?? 0} relations)`,
+      );
+      await loadDocuments();
+    } catch (error) {
+      setDocumentMessage(error instanceof Error ? error.message : "Retry failed");
+    } finally {
+      setBusyDocumentId(null);
+    }
   }
 
   async function handleAsk(event: React.FormEvent<HTMLFormElement>) {
@@ -206,6 +291,17 @@ export default function CorpusPage() {
 
         <section className="flex flex-col gap-3 rounded-lg border border-slate-200 bg-white p-6">
           <h2 className="text-lg font-semibold">Your documents ({documents.length})</h2>
+          {graphStats && (
+            <p className="text-xs text-slate-600">
+              Knowledge graph: {graphStats.entities} entities · {graphStats.relations} relations
+              {graphStats.inferred > 0 ? ` · ${graphStats.inferred} inferred` : ""}
+            </p>
+          )}
+          {documentMessage && (
+            <p className="rounded-md bg-slate-100 px-3 py-2 text-sm text-slate-700">
+              {documentMessage}
+            </p>
+          )}
           {documents.length === 0 ? (
             <p className="text-sm text-slate-600">
               No documents yet. Upload your CV or ID to begin.
@@ -218,12 +314,30 @@ export default function CorpusPage() {
                   key={document.id}
                 >
                   <span className="font-medium text-slate-900">{document.filename}</span>
-                  <span className="text-slate-600">
-                    {document.status === "indexed"
-                      ? `${document.chunk_count} chunks · ${formatBytes(document.size_bytes)}`
-                      : document.status === "error"
-                        ? `error: ${document.error ?? "unknown"}`
-                        : `${document.status} · ${formatBytes(document.size_bytes)}`}
+                  <span className="flex flex-wrap items-center gap-2 text-slate-600">
+                    <span>
+                      {document.status === "indexed"
+                        ? `${document.chunk_count} chunks · ${formatBytes(document.size_bytes)}`
+                        : document.status === "error"
+                          ? `error: ${document.error ?? "unknown"}`
+                          : `${document.status} · ${formatBytes(document.size_bytes)}`}
+                    </span>
+                    <button
+                      className="rounded border border-slate-300 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                      disabled={busyDocumentId === document.id}
+                      onClick={() => handleRetry(document)}
+                      type="button"
+                    >
+                      {document.status === "error" ? "Retry" : "Re-index"}
+                    </button>
+                    <button
+                      className="rounded border border-red-300 px-2 py-1 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-50"
+                      disabled={busyDocumentId === document.id}
+                      onClick={() => handleDelete(document)}
+                      type="button"
+                    >
+                      Delete
+                    </button>
                   </span>
                 </li>
               ))}
@@ -281,13 +395,62 @@ export default function CorpusPage() {
                       key={`${source.documentId}-${source.chunkIndex}`}
                     >
                       <span className="font-semibold text-slate-900">
-                        {source.filename} (#{source.chunkIndex}, score {source.score.toFixed(3)})
+                        [{source.index}] {source.filename} (#{source.chunkIndex})
+                      </span>{" "}
+                      <span className="text-slate-500">
+                        {source.rerankScore != null
+                          ? `rerank ${source.rerankScore.toFixed(3)} · `
+                          : ""}
+                        vector {source.vectorScore.toFixed(3)}
+                        {source.viaGraph ? " · via graph" : ""}
                       </span>
                       <br />
                       {source.preview}
                     </p>
                   ))}
                 </div>
+              )}
+              {(result.facts ?? []).length > 0 && (
+                <div className="flex flex-col gap-2">
+                  <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                    Graph facts
+                  </h3>
+                  {(result.facts ?? []).map((fact) => (
+                    <p
+                      className="rounded border border-slate-200 bg-white px-3 py-2 text-xs leading-5 text-slate-700"
+                      key={`${fact.hop}-${fact.subject}-${fact.predicate}-${fact.object}`}
+                    >
+                      <span className="font-semibold text-slate-900">
+                        [fact {fact.index}] {fact.subject}
+                      </span>{" "}
+                      -[{fact.predicate}]→{" "}
+                      <span className="font-semibold text-slate-900">{fact.object}</span>{" "}
+                      <span
+                        className={
+                          fact.status === "INFERRED"
+                            ? "rounded bg-amber-100 px-1 py-0.5 text-amber-800"
+                            : "rounded bg-slate-100 px-1 py-0.5 text-slate-700"
+                        }
+                      >
+                        {fact.status} · {Math.round(fact.confidence * 100)}%
+                      </span>
+                      {fact.hop === 1 && <span className="text-slate-500"> · 1-hop</span>}
+                      {fact.evidence && (
+                        <>
+                          <br />
+                          <span className="italic text-slate-600">“{fact.evidence}”</span>
+                        </>
+                      )}
+                    </p>
+                  ))}
+                </div>
+              )}
+              {result.retrieval && (
+                <p className="text-xs text-slate-500">
+                  {result.retrieval.vectorMatches} vector matches ·{" "}
+                  {result.retrieval.graphChunks} graph-linked chunks · reranker{" "}
+                  {result.retrieval.reranked ? "applied" : "skipped"}
+                </p>
               )}
             </div>
           )}

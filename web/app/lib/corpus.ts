@@ -130,6 +130,21 @@ export function chunkText(
   return chunks;
 }
 
+/**
+ * Normalise a Workers AI text-generation reply into a string. With
+ * `response_format: { type: "json_object" }` the model already returns a parsed
+ * object in `response`, so stringify it instead of losing it to String().
+ */
+export function aiText(result: unknown): string {
+  if (typeof result === "string") return result;
+  if (!result || typeof result !== "object") return "";
+  const response = (result as { response?: unknown }).response;
+  if (typeof response === "string") return response;
+  if (response == null) return "";
+  if (typeof response === "object") return JSON.stringify(response);
+  return String(response);
+}
+
 /** Embed texts with bge-base-en-v1.5. Returns one 768-dim vector per input. */
 export async function embedTexts(texts: string[]): Promise<number[][]> {
   const vectors: number[][] = [];

@@ -120,6 +120,12 @@ transcript, 92%").
 }
 ```
 
+> Implemented (1b) with a flat `facts` wire format —
+> `{"facts":[{subject, subject_type, predicate, object, object_type, confidence, status, evidence, chunk}]}` —
+> because the nested entities/relations shape made `llama-3.1-8b` loop over entity ids
+> until it exhausted its output tokens. `web/app/lib/graph.ts` derives the nodes from each
+> fact's `(type, name)` pair and stores the same `corpus_entities` / `corpus_relations` rows.
+
 ### Worked example (sample CV)
 
 ```
@@ -146,11 +152,13 @@ preference, notice period, preferred locations, work model, skills JSON, plus pe
   unique on `(email, type, normalised_name)` so the same skill merges across documents.
 - `corpus_relations(id, email, subject_id, predicate, object_id, attributes JSON,
   confidence, status, evidence_chunk_id, evidence, created_at)`.
-- After chunking + embedding in `upload/route.ts`, run one batched **8B JSON-mode
-  extraction pass** per document using the §3 schema; insert entities + relations pinned
-  to `evidence_chunk_id`. Re-extraction is idempotent (delete + reinsert per document).
+- After chunking + embedding, `web/app/lib/indexing.ts` runs one batched **8B JSON-mode
+  extraction pass** per document (`web/app/lib/graph.ts`) against the §3 vocabularies and
+  inserts entities + relations pinned to `evidence_chunk_id`. Re-extraction is idempotent
+  (purge + reinsert per document).
 - Corpus lifecycle: `DELETE /api/corpus/documents/:id` removes R2 object + vectors + graph
-  rows; `POST /api/corpus/documents/:id/retry` re-runs indexing for `error` docs.
+  rows; `POST /api/corpus/documents/:id` re-indexes one document (the `/retry` sub-route
+  is not dispatched by this vinext build — see `docs/STATUS.md`).
 
 ### 1c. Retrieval v2 — hybrid graph retrieval
 
@@ -255,8 +263,8 @@ endpoint.
 ## 13. Definition of done (sequence)
 
 1. Committed + pushed + `docs/PLAN.md` present. ✅ (Step 0)
-2. KYC upsert + full profile with provenance (1a).
-3. Corpus delete/retry + entity graph + retrieval v2 with confidence tags (1b/1c).
+2. KYC upsert + full profile with provenance (1a). ✅
+3. Corpus delete/retry + entity graph + retrieval v2 with confidence tags (1b/1c). ✅
 4. Scraper ingests real listings → eligible matches with rationale (Phase 2).
 5. `/dashboard` live with all widgets (Phase 3).
 6. Forecast board with month-probability + curriculum (Phase 4).

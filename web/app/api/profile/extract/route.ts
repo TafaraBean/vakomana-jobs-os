@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { FAST_MODEL } from "../../../lib/corpus";
+import { FAST_MODEL, aiText } from "../../../lib/corpus";
 import { getSessionEmail } from "../../../lib/session";
 import {
   CONTRACT_PREFERENCES,
@@ -88,8 +88,7 @@ export async function POST(request: Request) {
       max_tokens: 900,
       temperature: 0,
     });
-    const text = typeof result === "string" ? result : "response" in result ? result.response : "";
-    rawText = typeof text === "string" ? text : text == null ? "" : String(text);
+    rawText = aiText(result);
   } catch (error) {
     return Response.json(
       { error: error instanceof Error ? error.message : "Profiler failed" },

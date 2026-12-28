@@ -1,4 +1,5 @@
 import { env } from "cloudflare:workers";
+import { graphStats } from "../../../lib/graph";
 import { getSessionEmail } from "../../../lib/session";
 
 export async function GET(request: Request) {
@@ -20,8 +21,10 @@ export async function GET(request: Request) {
     .bind(email)
     .all();
 
+  const graph = await graphStats(email);
+
   return Response.json(
-    { email, documents: results },
+    { email, documents: results, graph },
     { headers: { "Cache-Control": "no-store" } },
   );
 }
