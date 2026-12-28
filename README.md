@@ -37,11 +37,11 @@ pip install -r requirements.txt
 | R2        | `vakomana-corpus` | personal corpus: CVs, certs, transcripts |
 | Vectorize | `vakomana-vectors`| 768-dim, cosine, `@cf/baai/bge-base-en-v1.5` |
 
-Bindings are declared in `web/cloudflare.config.ts` as `DB` (D1), `CORPUS` (R2), `VECTORS` (Vectorize), `AI` (Workers AI) and `SESSION_SECRET`, and read in server code via `import { env } from "cloudflare:workers"`.
+Bindings are declared in `web/cloudflare.config.ts` as `DB` (D1), `CORPUS` (R2), `VECTORS` (Vectorize), `AI` (Workers AI), `SESSION_SECRET` and `DEEPSEEK_API_KEY`, and read in server code via `import { env } from "cloudflare:workers"`.
 
-`VECTORS` and `AI` are declared with `dev: { remote: true }` because they have no local simulator, and `web/vite.config.ts` sets `remoteBindings: true` on the Cloudflare plugin so `npm run dev` talks to the real resources. D1, R2 and `SESSION_SECRET` stay local in dev.
+`VECTORS` and `AI` are declared with `dev: { remote: true }` because they have no local simulator, and `web/vite.config.ts` sets `remoteBindings: true` on the Cloudflare plugin so `npm run dev` talks to the real resources. D1, R2, `SESSION_SECRET` and `DEEPSEEK_API_KEY` stay local in dev.
 
-`SESSION_SECRET` is a real Worker secret (`bindings.secret()`): the Worker refuses to deploy without it. In dev it is read from `web/.dev.vars` (gitignored, `SESSION_SECRET=<random>`); on Cloudflare it is set once and kept across deploys.
+`SESSION_SECRET` and `DEEPSEEK_API_KEY` are real Worker secrets (`bindings.secret()`): the Worker refuses to deploy without them. In dev they are read from `web/.dev.vars` (gitignored, `SESSION_SECRET=<random>` and `DEEPSEEK_API_KEY=<DeepSeek key>`); on Cloudflare they are set once with `cf workers secrets update <NAME> --worker vakomana-web --type secret_text --text <value>` and kept across deploys.
 
 ### Deploying
 
@@ -110,7 +110,7 @@ cf d1 migrations apply d74276a3-ba64-4a2e-97e5-27c6cf7b8473           # remote D
 - Page: `/corpus` — upload documents, see them listed, and ask questions with citations.
 - `POST /api/corpus/upload` (multipart `file`, 15 MB cap, per-user via `CORPUS` R2 key `corpus/<email>/...`), which calls `indexDocument` (`web/app/lib/indexing.ts`) so upload and re-index share one pipeline:
   1. store the original in R2 (`CORPUS`),
-  2. convert to markdown with Workers AI `env.AI.toMarkdown` (PDF/DOCX/HTML/…; `.txt`/`.md` are read directly) and drop the PDF `## Metadata` preamble,
+  2. convert to markdown with Workers AI `env.AI.toMarkdown` (PDF/DOCX/HTML/…; `.txt`/`.md` are read directly) and drop the PDF `## Metadata` preamble — when that comes back nearly empty for a PDF/image (a scan with no text layer) the stored original is sent to the **DeepSeek OCR API** (`web/app/lib/ocr.ts`, `POST https://api.deepseek.com/v1/tools/ocr`, `purpose=text_recognition`, ~$0.225 per 1,000 pages) and its page text (layout tokens stripped) is used instead,
   3. chunk to ~1200 chars with 150-char overlap (`web/app/lib/corpus.ts`),
   4. embed with `@cf/baai/bge-base-en-v1.5` (768 dims) and upsert into `VECTORS` as `"<emailPrefix>-<documentId>-<chunkIndex>"`,
   5. save the chunk text in D1 (`corpus_chunks`),
@@ -118,7 +118,7 @@ cf d1 migrations apply d74276a3-ba64-4a2e-97e5-27c6cf7b8473           # remote D
 - `GET /api/corpus/documents` lists the signed-in user's documents with status, chunk count and size, plus `graph: { entities, relations, inferred }` for the signed-in user.
 - `DELETE /api/corpus/documents/:id` removes the R2 original, the vectors, the chunk rows, the document's graph edges and any node left orphaned; `POST /api/corpus/documents/:id` re-indexes one document from its stored original (the Retry / Re-index buttons on `/corpus`) — idempotent, it purges that document's vectors, chunks and graph rows first. The re-index action lives on the collection item rather than a `/retry` sub-route because this vinext build does not dispatch `POST` to nested dynamic-then-static paths.
 - `POST /api/corpus/query` `{ question }` → `retrieve()` (`web/app/lib/retrieve.ts`): embed the question, query `VECTORS` (`topK: 50`), keep only this user's vectors (hashed email prefix), join the top 5 chunks from D1, pull their graph edges, expand one hop, rerank the candidates with `@cf/baai/bge-reranker-base`, then answer from the top 6 chunks plus the graph facts with `@cf/meta/llama-3.1-8b-instruct-fp8-fast`, citing excerpts like `[1]` and facts like `[fact 1]`. The response returns `sources` (vector + rerank scores, `viaGraph`) and `facts` (confidence, `EXTRACTED`/`INFERRED`, evidence, hop).
-- Image-only PDFs (scans with no text layer) extract only a title line, so they are indexed as one tiny chunk and produce no graph facts — OCR is not implemented.
+- Image-only PDFs (scans with no text layer) go through the DeepSeek OCR fallback (`web/app/lib/ocr.ts`, key `DEEPSEEK_API_KEY`): when `toMarkdown` returns under 200 characters for a PDF/image, the stored original is sent to `POST https://api.deepseek.com/v1/tools/ocr` (`purpose=text_recognition`), its page text is stripped of DeepSeek's layout tokens (`<｜ref｜>`, `<｜box｜>`, `[[x,y,x,y]]` coordinate blocks) and used for chunking + graph extraction. Cost is $0.225 per 1,000 pages. If OCR fails and `toMarkdown` gave no text, the document is left in `error` (Retry re-runs it); if `toMarkdown` already produced some text, that text is kept. Upload / re-index responses report `ocrUsed` and `ocrError`. Verified in production (2026-12-28): the 10 image-only PDFs went from 22 chars each to real text (up to 15,441 chars) with entities/relations (graph totals now 81 entities / 117 relations); `license.pdf` is the one exception — OCR returns only its CamScanner watermark.
 - Vectorize is eventually consistent: a freshly uploaded document becomes searchable after roughly a minute. Until then the query endpoint replies with a "try again shortly" message instead of an empty answer.
 - Dev shares the **remote** `vakomana-vectors` index and Workers AI with production, but uses a local D1. Vectors written while testing locally therefore have no matching `corpus_chunks` rows in production D1; if they are left behind they can crowd out the real chunks in `topK: 50` and every query answers "Vector matches had no stored text". After wiping local dev data, clear them too:
 

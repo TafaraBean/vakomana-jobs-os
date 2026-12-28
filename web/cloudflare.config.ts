@@ -22,6 +22,9 @@ export default defineConfig({
       // Cloudflare (`cf workers secrets update SESSION_SECRET --worker vakomana-web`);
       // locally it comes from web/.dev.vars (gitignored).
       SESSION_SECRET: bindings.secret(),
+      // DeepSeek OCR API key for image-only scans (see web/app/lib/ocr.ts).
+      // Same setup as SESSION_SECRET: Worker secret in prod, web/.dev.vars in dev.
+      DEEPSEEK_API_KEY: bindings.secret(),
     },
   }),
 });

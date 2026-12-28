@@ -80,6 +80,8 @@ export async function POST(
           entities: result.graph.entities,
           relations: result.graph.relations,
           graphError: result.graphError,
+          ocrUsed: result.ocrUsed,
+          ocrError: result.ocrError,
         },
       },
       { headers: NO_STORE },

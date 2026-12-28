@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { chunkText, emailPrefix, embedTexts, extractText, vectorId } from "./corpus";
 import { deleteDocumentGraph, extractGraph, storeGraph, type GraphStoreResult } from "./graph";
+import { OCR_MIN_CHARS, isOcrCandidate, ocrDocument } from "./ocr";
 
 // Shared indexing pipeline for the personal corpus:
 // text extraction -> chunking -> embeddings -> Vectorize -> D1 chunks -> entity
@@ -24,6 +25,8 @@ export interface IndexResult {
   chunks: number;
   graph: GraphStoreResult;
   graphError: string | null;
+  ocrUsed: boolean;
+  ocrError: string | null;
 }
 
 export async function indexDocument(input: IndexDocumentInput): Promise<IndexResult> {
@@ -31,7 +34,27 @@ export async function indexDocument(input: IndexDocumentInput): Promise<IndexRes
 
   await purgeDocumentIndex(email, documentId);
 
-  const text = (await extractText(filename, bytes, mimeType)).trim();
+  let text = (await extractText(filename, bytes, mimeType)).trim();
+  let ocrUsed = false;
+  let ocrError: string | null = null;
+
+  // Image-only scans have no text layer, so toMarkdown comes back nearly
+  // empty. Hand the original bytes to DeepSeek OCR when that happens.
+  if (text.length < OCR_MIN_CHARS && isOcrCandidate(filename, mimeType)) {
+    try {
+      const ocr = await ocrDocument(filename, bytes, mimeType);
+      if (ocr.text.length > text.length) {
+        text = ocr.text;
+        ocrUsed = true;
+      }
+    } catch (error) {
+      ocrError = error instanceof Error ? error.message : "OCR failed";
+      // With no text at all there is nothing to index, so surface the failure
+      // (the document is marked `error` and can be retried).
+      if (!text) throw new Error(`No text could be extracted and OCR failed: ${ocrError}`);
+    }
+  }
+
   if (!text) throw new Error("No text could be extracted from this file");
 
   const chunks = chunkText(text);
@@ -96,7 +119,7 @@ export async function indexDocument(input: IndexDocumentInput): Promise<IndexRes
     .bind(text.length, chunks.length, documentId, email)
     .run();
 
-  return { chars: text.length, chunks: chunks.length, graph, graphError };
+  return { chars: text.length, chunks: chunks.length, graph, graphError, ocrUsed, ocrError };
 }
 
 async function deleteVectors(ids: string[]): Promise<void> {

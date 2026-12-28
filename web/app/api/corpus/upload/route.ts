@@ -61,6 +61,8 @@ export async function POST(request: Request) {
           entities: result.graph.entities,
           relations: result.graph.relations,
           graphError: result.graphError,
+          ocrUsed: result.ocrUsed,
+          ocrError: result.ocrError,
         },
       },
       { status: 201 },

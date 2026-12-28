@@ -133,13 +133,17 @@ export default function CorpusPage() {
             entities?: number;
             relations?: number;
             graphError?: string | null;
+            ocrUsed?: boolean;
+            ocrError?: string | null;
           };
         };
         if (!response.ok || !json.ok) throw new Error(json.error ?? "Upload failed");
         notes.push(
           `${file.name}: indexed (${json.document?.chunks ?? 0} chunks, ${json.document?.chars ?? 0} chars, ` +
             `${json.document?.entities ?? 0} entities, ${json.document?.relations ?? 0} relations)` +
+            `${json.document?.ocrUsed ? " · via OCR" : ""}` +
             `${json.document?.graphError ? ` — graph: ${json.document.graphError}` : ""}` +
+            `${json.document?.ocrError ? ` — ocr: ${json.document.ocrError}` : ""}` +
             " — searchable in about a minute",
         );
       } catch (error) {
@@ -183,12 +187,20 @@ export default function CorpusPage() {
       });
       const json = (await response.json()) as {
         error?: string;
-        document?: { chunks?: number; entities?: number; relations?: number };
+        document?: {
+          chunks?: number;
+          entities?: number;
+          relations?: number;
+          ocrUsed?: boolean;
+          ocrError?: string | null;
+        };
       };
       if (!response.ok) throw new Error(json.error ?? "Retry failed");
       setDocumentMessage(
         `${document.filename}: re-indexed (${json.document?.chunks ?? 0} chunks, ` +
-          `${json.document?.entities ?? 0} entities, ${json.document?.relations ?? 0} relations)`,
+          `${json.document?.entities ?? 0} entities, ${json.document?.relations ?? 0} relations` +
+          `${json.document?.ocrUsed ? ", via OCR" : ""})` +
+          `${json.document?.ocrError ? ` — ocr: ${json.document.ocrError}` : ""}`,
       );
       await loadDocuments();
     } catch (error) {
