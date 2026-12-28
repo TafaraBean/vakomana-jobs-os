@@ -1,4 +1,5 @@
 import { env } from "cloudflare:workers";
+import { getSessionEmail, normaliseEmail } from "../../lib/session";
 
 interface KycInput {
   full_name: string;
@@ -63,19 +64,38 @@ function parseKycInput(body: unknown): { value?: KycInput; error?: string } {
   };
 }
 
-export async function GET() {
+export async function GET(request: Request) {
+  const sessionEmail = await getSessionEmail(request);
+  if (!sessionEmail) {
+    return Response.json(
+      { error: "Whitelisted beta session required. Sign in at /gate first." },
+      { status: 401 },
+    );
+  }
+
   const { results } = await env.DB.prepare(
     `SELECT id, full_name, email, location, kyc_tier, id_type, nqf_level,
             years_experience, languages, driver_license, created_at
      FROM kyc_profiles
+     WHERE email = ?
      ORDER BY created_at DESC, id DESC
      LIMIT 50`,
-  ).all();
+  )
+    .bind(sessionEmail)
+    .all();
 
-  return Response.json({ profiles: results });
+  return Response.json({ profiles: results }, { headers: { "Cache-Control": "no-store" } });
 }
 
 export async function POST(request: Request) {
+  const sessionEmail = await getSessionEmail(request);
+  if (!sessionEmail) {
+    return Response.json(
+      { error: "Whitelisted beta session required. Sign in at /gate first." },
+      { status: 401 },
+    );
+  }
+
   let body: unknown;
   try {
     body = await request.json();
@@ -88,7 +108,16 @@ export async function POST(request: Request) {
     return Response.json({ error: parsed.error ?? "Invalid input" }, { status: 400 });
   }
 
-  const v = parsed.value;
+  // A profile always belongs to the signed-in beta account, never to an
+  // arbitrary email typed into the form.
+  const v = { ...parsed.value, email: sessionEmail };
+  const submittedEmail = normaliseEmail((body as { email?: unknown }).email);
+  if (submittedEmail && submittedEmail !== sessionEmail) {
+    return Response.json(
+      { error: `Email must match the signed-in beta account (${sessionEmail}).` },
+      { status: 400 },
+    );
+  }
   const result = await env.DB.prepare(
     `INSERT INTO kyc_profiles
        (full_name, email, location, kyc_tier, id_type, nqf_level, years_experience, languages, driver_license)

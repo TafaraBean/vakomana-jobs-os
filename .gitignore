@@ -27,6 +27,7 @@ web/.dev.vars
 # ---- Logs / scratch ----
 *.log
 scaffold.log
+.playwright-mcp/
 
 # ---- OS / editor ----
 .DS_Store

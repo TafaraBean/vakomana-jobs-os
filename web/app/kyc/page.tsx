@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 const TIERS = [
   { value: 1, label: "Tier 1 — SA citizen, matric (retail, call centre, learnerships)" },
@@ -34,6 +34,24 @@ const labelClass = "flex flex-col gap-1 text-sm font-medium text-slate-800";
 export default function KycPage() {
   const [status, setStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
   const [message, setMessage] = useState("");
+  const [sessionEmail, setSessionEmail] = useState<string | null>(null);
+  const [checkingSession, setCheckingSession] = useState(true);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/session")
+      .then((response) => response.json() as Promise<{ email: string | null }>)
+      .then((json) => {
+        if (!cancelled) setSessionEmail(json.email ?? null);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setCheckingSession(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -85,6 +103,16 @@ export default function KycPage() {
           </p>
         </header>
 
+        {!checkingSession && !sessionEmail && (
+          <p className="rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-800">
+            Saving a profile needs a whitelisted beta session.{" "}
+            <a className="font-medium underline" href="/gate">
+              Unlock the beta
+            </a>{" "}
+            first.
+          </p>
+        )}
+
         <form onSubmit={handleSubmit} className="flex flex-col gap-4 rounded-lg border border-slate-200 bg-white p-6">
           <label className={labelClass}>
             Full name
@@ -93,7 +121,15 @@ export default function KycPage() {
 
           <label className={labelClass}>
             Email
-            <input className={inputClass} name="email" placeholder="you@example.com" required type="email" />
+            <input
+              className={inputClass}
+              defaultValue={sessionEmail ?? ""}
+              key={sessionEmail ?? "anonymous"}
+              name="email"
+              placeholder="you@example.com"
+              required
+              type="email"
+            />
           </label>
 
           <label className={labelClass}>

@@ -10,6 +10,8 @@ export default defineConfig({
         name: "rsc",
         childEnvironments: ["ssr"],
       },
+      // Needed locally because Vectorize and Workers AI are remote-only bindings.
+      remoteBindings: true,
     }),
   ],
 });
