@@ -21,6 +21,9 @@ next-env.d.ts
 web/.dev.vars
 .dev.vars
 
+# ---- TypeScript build info ----
+*.tsbuildinfo
+
 # ---- Logs / scratch ----
 *.log
 scaffold.log

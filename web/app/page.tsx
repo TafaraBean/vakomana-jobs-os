@@ -56,6 +56,12 @@ export default function Home() {
             </a>
           ))}
           <a
+            className="rounded-md bg-orange-600 px-4 py-2 text-sm font-semibold text-white hover:bg-orange-700"
+            href="/kyc"
+          >
+            Start KYC onboarding
+          </a>
+          <a
             className="rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium hover:bg-slate-100"
             href="/api/hello"
           >
