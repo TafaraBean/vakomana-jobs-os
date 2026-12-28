@@ -46,6 +46,11 @@ export async function indexDocument(input: IndexDocumentInput): Promise<IndexRes
       if (ocr.text.length > text.length) {
         text = ocr.text;
         ocrUsed = true;
+      } else if (ocr.text.length < OCR_MIN_CHARS) {
+        // The API answered but recognised nothing usable (a watermark, empty
+        // pages). Keep the text layer, but say so instead of reporting a
+        // clean index: the caller can retry.
+        ocrError = `OCR returned no usable text (${ocr.text.length} chars)`;
       }
     } catch (error) {
       ocrError = error instanceof Error ? error.message : "OCR failed";

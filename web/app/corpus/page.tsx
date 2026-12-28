@@ -14,6 +14,16 @@ interface CorpusDocument {
   created_at: string;
 }
 
+interface ReindexResult {
+  chars?: number;
+  chunks?: number;
+  entities?: number;
+  relations?: number;
+  graphError?: string | null;
+  ocrUsed?: boolean;
+  ocrError?: string | null;
+}
+
 interface Source {
   index: number;
   documentId: number;
@@ -65,12 +75,28 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+/** Trim a warning so one long graph/OCR message cannot flood the summary line. */
+function shorten(text: string, max = 120): string {
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+/** One-line summary of a re-index response (shared by the single and batch paths). */
+function describeReindex(result: ReindexResult | undefined): string {
+  return (
+    `${result?.chunks ?? 0} chunks, ${result?.entities ?? 0} entities, ` +
+    `${result?.relations ?? 0} relations` +
+    `${result?.ocrUsed ? ", via OCR" : ""}` +
+    `${result?.ocrError ? ` — ocr: ${result.ocrError}` : ""}`
+  );
+}
+
 export default function CorpusPage() {
   const [sessionEmail, setSessionEmail] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [documents, setDocuments] = useState<CorpusDocument[]>([]);
   const [graphStats, setGraphStats] = useState<GraphStats | null>(null);
   const [busyDocumentId, setBusyDocumentId] = useState<number | null>(null);
+  const [reindexingAll, setReindexingAll] = useState(false);
   const [documentMessage, setDocumentMessage] = useState("");
   const [uploading, setUploading] = useState(false);
   const [uploadMessage, setUploadMessage] = useState("");
@@ -178,36 +204,79 @@ export default function CorpusPage() {
     }
   }
 
+  /** Re-run one document from its stored original; throws with the API message on failure. */
+  async function postReindex(documentId: number): Promise<ReindexResult | undefined> {
+    const response = await fetch(`/api/corpus/documents/${documentId}`, { method: "POST" });
+    const json = (await response.json()) as { error?: string; document?: ReindexResult };
+    if (!response.ok) throw new Error(json.error ?? "Re-index failed");
+    return json.document;
+  }
+
   async function handleRetry(document: CorpusDocument) {
     setBusyDocumentId(document.id);
     setDocumentMessage(`Re-indexing ${document.filename}…`);
     try {
-      const response = await fetch(`/api/corpus/documents/${document.id}`, {
-        method: "POST",
-      });
-      const json = (await response.json()) as {
-        error?: string;
-        document?: {
-          chunks?: number;
-          entities?: number;
-          relations?: number;
-          ocrUsed?: boolean;
-          ocrError?: string | null;
-        };
-      };
-      if (!response.ok) throw new Error(json.error ?? "Retry failed");
-      setDocumentMessage(
-        `${document.filename}: re-indexed (${json.document?.chunks ?? 0} chunks, ` +
-          `${json.document?.entities ?? 0} entities, ${json.document?.relations ?? 0} relations` +
-          `${json.document?.ocrUsed ? ", via OCR" : ""})` +
-          `${json.document?.ocrError ? ` — ocr: ${json.document.ocrError}` : ""}`,
-      );
+      const result = await postReindex(document.id);
+      setDocumentMessage(`${document.filename}: re-indexed (${describeReindex(result)})`);
       await loadDocuments();
     } catch (error) {
-      setDocumentMessage(error instanceof Error ? error.message : "Retry failed");
+      setDocumentMessage(error instanceof Error ? error.message : "Re-index failed");
     } finally {
       setBusyDocumentId(null);
     }
+  }
+
+  /**
+   * Re-index every document in list order, one request per document. Driving the
+   * per-document endpoint from here (rather than one request for the whole
+   * corpus) keeps each request inside the Worker time limit and lets a single
+   * failure be reported without stopping the rest.
+   */
+  async function handleRetryAll() {
+    if (reindexingAll || documents.length === 0) return;
+    const targets = documents;
+    const confirmed = window.confirm(
+      `Re-index all ${targets.length} documents? Each one is re-extracted (OCR when needed), ` +
+        "re-embedded and rebuilt in the knowledge graph — this can take a few minutes.",
+    );
+    if (!confirmed) return;
+
+    const failures: string[] = [];
+    const warnings: string[] = [];
+    setReindexingAll(true);
+    setDocumentMessage(`Re-indexing ${targets.length} documents…`);
+    try {
+      for (let position = 0; position < targets.length; position += 1) {
+        const document = targets[position];
+        setBusyDocumentId(document.id);
+        setDocumentMessage(`Re-indexing ${position + 1}/${targets.length}: ${document.filename}…`);
+        try {
+          const result = await postReindex(document.id);
+          // A document can finish "indexed" with a degraded concern (OCR tried
+          // and failed, OCR found nothing, graph pass failed) — surface those
+          // instead of reporting a clean sweep.
+          const concerns = [
+            result?.ocrError ? `ocr: ${shorten(result.ocrError)}` : "",
+            result?.graphError ? `graph: ${shorten(result.graphError)}` : "",
+          ].filter(Boolean);
+          if (concerns.length > 0) warnings.push(`${document.filename} — ${concerns.join("; ")}`);
+        } catch (error) {
+          failures.push(
+            `${document.filename}: ${error instanceof Error ? error.message : "re-index failed"}`,
+          );
+        }
+      }
+    } finally {
+      await loadDocuments();
+      setBusyDocumentId(null);
+      setReindexingAll(false);
+    }
+
+    setDocumentMessage(
+      `Re-indexed ${targets.length - failures.length}/${targets.length} documents.` +
+        `${failures.length > 0 ? ` Failed: ${failures.join(" · ")}` : ""}` +
+        `${warnings.length > 0 ? ` Warnings: ${warnings.join(" · ")}` : ""}`,
+    );
   }
 
   async function handleAsk(event: React.FormEvent<HTMLFormElement>) {
@@ -302,7 +371,19 @@ export default function CorpusPage() {
         </section>
 
         <section className="flex flex-col gap-3 rounded-lg border border-slate-200 bg-white p-6">
-          <h2 className="text-lg font-semibold">Your documents ({documents.length})</h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-lg font-semibold">Your documents ({documents.length})</h2>
+            {documents.length > 0 && (
+              <button
+                className="rounded border border-slate-300 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                disabled={reindexingAll || busyDocumentId !== null || uploading}
+                onClick={handleRetryAll}
+                type="button"
+              >
+                {reindexingAll ? "Re-indexing all…" : "Re-index all"}
+              </button>
+            )}
+          </div>
           {graphStats && (
             <p className="text-xs text-slate-600">
               Knowledge graph: {graphStats.entities} entities · {graphStats.relations} relations
@@ -336,7 +417,7 @@ export default function CorpusPage() {
                     </span>
                     <button
                       className="rounded border border-slate-300 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
-                      disabled={busyDocumentId === document.id}
+                      disabled={busyDocumentId === document.id || reindexingAll}
                       onClick={() => handleRetry(document)}
                       type="button"
                     >
@@ -344,7 +425,7 @@ export default function CorpusPage() {
                     </button>
                     <button
                       className="rounded border border-red-300 px-2 py-1 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-50"
-                      disabled={busyDocumentId === document.id}
+                      disabled={busyDocumentId === document.id || reindexingAll}
                       onClick={() => handleDelete(document)}
                       type="button"
                     >

@@ -14,6 +14,17 @@ const OCR_ENDPOINT = "https://api.deepseek.com/v1/tools/ocr";
 const OCR_PURPOSE = "text_recognition";
 
 /**
+ * DeepSeek's OCR is occasionally flaky: a scan that recognised fine a minute
+ * ago can come back with HTTP 200 and zero pages of text. Retry those replies
+ * (plus rate limits, 5xx and network errors) so a batch run does not leave a
+ * document indexed on its 22-char text layer. Observed 2026-12-28: NSC.pdf and
+ * BSC undergrad.pdf each hit an empty reply on one batch run and succeeded on
+ * the next single re-index.
+ */
+const OCR_MAX_ATTEMPTS = 3;
+const OCR_RETRY_DELAY_MS = 750;
+
+/**
  * Below this many characters a PDF/image is treated as a scan with no real
  * text layer: the image-only PDFs in this corpus come back at 22–142 chars,
  * while real text documents start around ~1,700.
@@ -72,25 +83,16 @@ function directErrorMessage(payload: OcrPayload | null, status: number): string 
 }
 
 /**
- * Run DeepSeek OCR on an original document. Throws on any API error so the
- * caller can decide whether to fall back to the (near-empty) text layer.
+ * One OCR request. Throws for errors that retrying cannot fix (bad key,
+ * unsupported file) and returns an empty `text` when the API answered but
+ * recognised nothing.
  */
-export async function ocrDocument(
+async function requestOcr(
+  apiKey: string,
+  buffer: ArrayBuffer,
   filename: string,
-  bytes: Uint8Array,
   mimeType: string,
 ): Promise<OcrResult> {
-  const apiKey = env.DEEPSEEK_API_KEY;
-  if (!apiKey) {
-    throw new Error(
-      "DEEPSEEK_API_KEY is not configured (add it to web/.dev.vars locally and as a Worker secret in production)",
-    );
-  }
-
-  // Copy into a plain ArrayBuffer so the File part has no SharedArrayBuffer view.
-  const buffer = new ArrayBuffer(bytes.byteLength);
-  new Uint8Array(buffer).set(bytes);
-
   const form = new FormData();
   form.set("purpose", OCR_PURPOSE);
   form.set("file", new File([buffer], filename, { type: mimeType || "application/octet-stream" }));
@@ -112,7 +114,9 @@ export async function ocrDocument(
   }
 
   if (!response.ok || payload?.error) {
-    throw new Error(directErrorMessage(payload, response.status));
+    const message = directErrorMessage(payload, response.status);
+    const retryable = response.status === 429 || response.status >= 500;
+    throw Object.assign(new Error(message), { retryable });
   }
 
   const pages = payload?.pages ?? [];
@@ -127,4 +131,48 @@ export async function ocrDocument(
     id: payload?.id ?? null,
     truncated: pages.some((page) => page.finish_reason === "length"),
   };
+}
+
+/**
+ * Run DeepSeek OCR on an original document. Throws on any API error so the
+ * caller can decide whether to fall back to the (near-empty) text layer.
+ * Rate limits, 5xx, network errors and empty replies are retried up to
+ * `OCR_MAX_ATTEMPTS` times before the last error is thrown.
+ */
+export async function ocrDocument(
+  filename: string,
+  bytes: Uint8Array,
+  mimeType: string,
+): Promise<OcrResult> {
+  const apiKey = env.DEEPSEEK_API_KEY;
+  if (!apiKey) {
+    throw new Error(
+      "DEEPSEEK_API_KEY is not configured (add it to web/.dev.vars locally and as a Worker secret in production)",
+    );
+  }
+
+  // Copy into a plain ArrayBuffer so the File part has no SharedArrayBuffer view.
+  const buffer = new ArrayBuffer(bytes.byteLength);
+  new Uint8Array(buffer).set(bytes);
+
+  let lastError: Error = new Error("DeepSeek OCR failed");
+  for (let attempt = 1; attempt <= OCR_MAX_ATTEMPTS; attempt += 1) {
+    if (attempt > 1) {
+      await new Promise((resolve) => setTimeout(resolve, OCR_RETRY_DELAY_MS));
+    }
+    try {
+      const result = await requestOcr(apiKey, buffer, filename, mimeType);
+      if (result.text.length > 0) return result;
+      // A 200 with no recognised text is the flaky case: try again, and if the
+      // last attempt is still empty let the caller fall back to the text layer.
+      lastError = new Error(
+        `DeepSeek OCR returned no text (${result.pages} page${result.pages === 1 ? "" : "s"})`,
+      );
+    } catch (error) {
+      lastError = error instanceof Error ? error : new Error("DeepSeek OCR request failed");
+      const retryable = (error as { retryable?: boolean }).retryable !== false;
+      if (!retryable) throw lastError;
+    }
+  }
+  throw lastError;
 }

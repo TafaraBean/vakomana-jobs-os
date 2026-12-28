@@ -49,7 +49,10 @@ Deployed: `/`, `/gate`, `/kyc`, `/corpus`, `/profile`, `GET|POST|PUT /api/kyc`,
 Remote D1 has migrations `0001`–`0005` applied; nothing is waiting in the tree.
 (`POST /api/corpus/documents/:id/retry` from `docs/PLAN.md` 1b is not routed: this
 vinext build does not dispatch `POST` to nested dynamic-then-static paths, so the
-re-index action lives on the collection item as `POST /api/corpus/documents/:id`.)
+re-index action lives on the collection item as `POST /api/corpus/documents/:id`, and
+`/corpus` has a **Re-index all** button that calls it for every document one after
+another with `n/total` progress, ending with a summary that lists failures plus
+OCR/graph warnings for documents that finished `indexed` but degraded.)
 
 Everything else (`/hunter`, `/tailor`, `/forecast`, `/interview`, `/dashboard`,
 `/api/{hunter,tailor,forecast,interview}`) returns 404.
