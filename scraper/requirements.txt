@@ -1,0 +1,9 @@
+# Vakomana Jobs OS — scraper + forecasting pipeline (zero-cost MVP)
+# Scraping
+httpx
+beautifulsoup4
+lxml
+# Data / frequency tables (COUNT + MONTH per company/role)
+pandas
+# Config
+python-dotenv

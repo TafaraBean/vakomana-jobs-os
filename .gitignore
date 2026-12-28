@@ -1,0 +1,32 @@
+# ---- Python (scraper) ----
+scraper/.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+
+# ---- Node / web (belt-and-suspenders; web/.gitignore also covers these) ----
+node_modules/
+web/.next/
+web/.vinext/
+web/.cloudflare/
+web/dist/
+next-env.d.ts
+
+# ---- Secrets / env ----
+.env
+.env.*
+!.env.example
+web/.dev.vars
+.dev.vars
+
+# ---- Logs / scratch ----
+*.log
+scaffold.log
+
+# ---- OS / editor ----
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
