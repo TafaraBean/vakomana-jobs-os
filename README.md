@@ -77,6 +77,7 @@ cf d1 migrations apply d74276a3-ba64-4a2e-97e5-27c6cf7b8473           # remote D
 | `0001_init_kyc_profiles.sql` | `kyc_profiles` |
 | `0002_beta_allowlist.sql` | `beta_allowlist` (seeded with `kanyembat25@gmail.com`) |
 | `0003_corpus_documents.sql` | `corpus_documents`, `corpus_chunks` |
+| `0004_candidate_profile.sql` | `candidate_profile` (Phase 1a: profile fields + `provenance` JSON) |
 
 > `cf` needs its own auth: run `cf auth login`, or set `CLOUDFLARE_API_TOKEN`.
 
@@ -88,17 +89,18 @@ cf d1 migrations apply d74276a3-ba64-4a2e-97e5-27c6cf7b8473           # remote D
 | `/gate` | Whitelist-only beta gate (see below). |
 | `/kyc` | KYC onboarding form (see below). |
 | `/corpus` | Personal corpus upload + RAG chat (see below). |
+| `/profile` | Candidate profile with per-field provenance + Profiler agent (see below). |
 
 ## Private beta gate (whitelist only)
 
 - Page: `/gate` — enter an invited email → `POST /api/gate` checks `beta_allowlist` and sets an HMAC-SHA256 signed `vk_session` cookie (30-day TTL, signed with `SESSION_SECRET` by `web/app/lib/session.ts`). `DELETE /api/gate` signs out.
 - `GET /api/session` returns the signed-in email (or `null`).
-- Every `/api/kyc` and `/api/corpus/*` route requires the session; requests without it get `401`, and KYC/corpus rows are always scoped to the session email (no account enumeration).
+- Every `/api/kyc`, `/api/corpus/*` and `/api/profile*` route requires the session; requests without it get `401`, and KYC/corpus/profile rows are always scoped to the session email (no account enumeration).
 - Add testers on the remote database with `cf d1 query d74276a3-ba64-4a2e-97e5-27c6cf7b8473 --sql "INSERT INTO beta_allowlist (email, note) VALUES ('someone@example.com', 'beta tester')"`. In dev the gate checks the local D1 copy seeded by `0002_beta_allowlist.sql` (add emails there with the dev server's local explorer, `e`).
 
 ## Day 1 — KYC gate
 
-- Form: `/kyc` (client component) → `POST /api/kyc` → D1 table `kyc_profiles`. The email field is prefilled from the session and must match it.
+- Form: `/kyc` (client component) → `PUT /api/kyc` → D1 table `kyc_profiles`. The email field is prefilled from the session and must match it. `PUT` updates the signed-in user's latest row (no duplicate history rows); `POST /api/kyc` still inserts a new row.
 - Fields: full name, email, location, KYC tier 1-4, ID/work-rights document, NQF level, years of experience, languages, driver license.
 - `GET /api/kyc` returns the signed-in user's latest profile.
 
@@ -121,8 +123,17 @@ cf d1 migrations apply d74276a3-ba64-4a2e-97e5-27c6cf7b8473           # remote D
   cf vectorize vectors bulk-delete --index-name vakomana-vectors --ids <id> [<id> ...]
   ```
 
+## Candidate profile — Profiler + transparent intent (Phase 1a)
+
+- Table: `candidate_profile` (`web/migrations/0004_candidate_profile.sql`) — one row per email holding `full_name`, `location`, `salary_expectation`, `current_ctc`, `contract_preference` (`permanent` / `contract` / `either`), `notice_period_days`, `preferred_locations`, `work_model` (`onsite` / `hybrid` / `remote` / `either`), `skills` (JSON array) and `provenance` (JSON: per field `{ source, confidence, evidence }`).
+- Page: `/profile` — lists every field with its source, confidence % and quoted evidence, then an edit form. Saving calls `PUT /api/profile`.
+- `POST /api/profile/extract` — the **Profiler agent**: reads up to 60 indexed `corpus_chunks` (9 000 chars of context, labelled with `filename #chunk_index`), asks `@cf/meta/llama-3.1-8b-instruct-fp8-fast` (`FAST_MODEL`) for strict JSON (`response_format: json_object`, `temperature: 0`), and fills **only empty** fields — a value you typed is never overwritten. Every filled field is stored with `source: "corpus"`, the model's confidence (0–1, floored at 0.6) and a verbatim `evidence` quote. Fields the documents do not state come back as `0` / `""` / `[]` and are left alone.
+- `GET /api/profile` → `{ email, profile, kyc }` for the session; `PUT /api/profile` validates (money 0–10 000 000, notice 0–365 days, enum options, `skills` as string or string[]) and upserts. Manual edits are recorded as `source: "manual"`, `confidence: 1`.
+- Helpers live in `web/app/lib/profile.ts` (`rowToProfile`, `upsertProfile`, `extractJsonObject`, `clampConfidence`, `asStringList`, `CONTRACT_PREFERENCES`, `WORK_MODELS`) so Tailor / Interview can read the same profile later.
+- Not built yet: the Playwright form-filler that would populate this profile from job-portal applications (the fields and buttons exist; a manual form stands in until then).
+
 ## Roadmap
 
 See `VAKOMANA_JOBS_OS.md` (v4.3) for the full plan: KYC gate, personal corpus, CV tailor, job hunter, anticipatory modeling, and interview prep.
 
-`docs/STATUS.md` cross-references that plan against what is live today: Day 1 (KYC gate) and Day 2 (personal corpus) are shipped; Days 3–6 (hunter, tailor, forecast board, interview prep), the personal-profile/transparent-intent layer and the upskilling/economics modules are still to be built, together with the schema and scraper runtime they need.
+`docs/STATUS.md` cross-references that plan against what is live today: Day 1 (KYC gate) and Day 2 (personal corpus) are shipped, and the Phase 1a candidate profile (fields + provenance + Profiler agent, `0004_candidate_profile.sql`) is in the tree; Days 3–6 (hunter, tailor, forecast board, interview prep) and the upskilling/economics modules are still to be built, together with the schema and scraper runtime they need. The step-by-step plan for that work is `docs/PLAN.md`.

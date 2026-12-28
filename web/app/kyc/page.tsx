@@ -62,7 +62,7 @@ export default function KycPage() {
 
     try {
       const response = await fetch("/api/kyc", {
-        method: "POST",
+        method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           full_name: data.get("full_name"),
@@ -81,7 +81,7 @@ export default function KycPage() {
         throw new Error(json.error ?? "Something went wrong");
       }
       setStatus("saved");
-      setMessage(`Profile saved (id ${json.id}). Your personal corpus has started.`);
+      setMessage("Profile saved. Next: run the profiler to complete your candidate profile.");
       form.reset();
     } catch (error) {
       setStatus("error");
@@ -222,9 +222,17 @@ export default function KycPage() {
           )}
         </form>
 
-        <a className="text-sm font-medium text-orange-700 underline" href="/">
-          ← Back to home
-        </a>
+        <div className="flex gap-4">
+          <a className="text-sm font-medium text-orange-700 underline" href="/profile">
+            Candidate profile
+          </a>
+          <a className="text-sm font-medium text-orange-700 underline" href="/corpus">
+            Personal corpus
+          </a>
+          <a className="text-sm font-medium text-orange-700 underline" href="/">
+            ← Back to home
+          </a>
+        </div>
       </div>
     </main>
   );

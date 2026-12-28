@@ -138,3 +138,84 @@ export async function POST(request: Request) {
 
   return Response.json({ ok: true, id: result.meta.last_row_id }, { status: 201 });
 }
+
+// Phase 1a: PUT upserts the latest KYC profile for the signed-in account
+// instead of appending a new history row.
+export async function PUT(request: Request) {
+  const sessionEmail = await getSessionEmail(request);
+  if (!sessionEmail) {
+    return Response.json(
+      { error: "Whitelisted beta session required. Sign in at /gate first." },
+      { status: 401 },
+    );
+  }
+
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return Response.json({ error: "Invalid JSON body" }, { status: 400 });
+  }
+
+  const parsed = parseKycInput(body);
+  if (parsed.error || !parsed.value) {
+    return Response.json({ error: parsed.error ?? "Invalid input" }, { status: 400 });
+  }
+
+  const v = { ...parsed.value, email: sessionEmail };
+  const submittedEmail = normaliseEmail((body as { email?: unknown }).email);
+  if (submittedEmail && submittedEmail !== sessionEmail) {
+    return Response.json(
+      { error: `Email must match the signed-in beta account (${sessionEmail}).` },
+      { status: 400 },
+    );
+  }
+
+  const existing = await env.DB.prepare(
+    `SELECT id FROM kyc_profiles WHERE email = ? ORDER BY created_at DESC, id DESC LIMIT 1`,
+  )
+    .bind(sessionEmail)
+    .first<{ id: number }>();
+
+  if (existing) {
+    await env.DB.prepare(
+      `UPDATE kyc_profiles
+          SET full_name = ?, location = ?, kyc_tier = ?, id_type = ?, nqf_level = ?,
+              years_experience = ?, languages = ?, driver_license = ?
+        WHERE id = ?`,
+    )
+      .bind(
+        v.full_name,
+        v.location,
+        v.kyc_tier,
+        v.id_type,
+        v.nqf_level,
+        v.years_experience,
+        v.languages,
+        v.driver_license,
+        existing.id,
+      )
+      .run();
+    return Response.json({ ok: true, id: existing.id, updated: true });
+  }
+
+  const result = await env.DB.prepare(
+    `INSERT INTO kyc_profiles
+       (full_name, email, location, kyc_tier, id_type, nqf_level, years_experience, languages, driver_license)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  )
+    .bind(
+      v.full_name,
+      v.email,
+      v.location,
+      v.kyc_tier,
+      v.id_type,
+      v.nqf_level,
+      v.years_experience,
+      v.languages,
+      v.driver_license,
+    )
+    .run();
+
+  return Response.json({ ok: true, id: result.meta.last_row_id, updated: false }, { status: 201 });
+}

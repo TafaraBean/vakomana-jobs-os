@@ -14,6 +14,11 @@ const features = [
     body: "Upload your CV, certificates and transcripts. Every document is chunked, embedded and searchable — answers cite the excerpt they came from.",
   },
   {
+    href: "/profile",
+    title: "Candidate profile",
+    body: "The Profiler agent reads your corpus and fills salary, notice, locations, work model and skills — with confidence and source for every field.",
+  },
+  {
     href: "/kyc",
     title: "KYC profile",
     body: "ID or work rights, NQF level, experience, location and languages place you in the right market tier.",
@@ -83,6 +88,9 @@ export default function Home() {
               <a className={primaryLink} href="/corpus">
                 Open my corpus
               </a>
+              <a className={secondaryAction} href="/profile">
+                Candidate profile
+              </a>
               <a className={secondaryAction} href="/kyc">
                 KYC profile
               </a>
@@ -103,7 +111,7 @@ export default function Home() {
           </section>
         )}
 
-        <div className="grid gap-4 sm:grid-cols-3">
+        <div className="grid gap-4 sm:grid-cols-2">
           {features.map((feature) => (
             <a
               className="flex flex-col gap-2 rounded-lg border border-slate-200 bg-white p-5 hover:border-orange-300 hover:bg-orange-50"

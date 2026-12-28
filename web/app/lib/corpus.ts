@@ -5,6 +5,8 @@ import { env } from "cloudflare:workers";
 
 export const EMBED_MODEL = "@cf/baai/bge-base-en-v1.5";
 export const CHAT_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+// Workhorse for routing / extraction / scoring (cheap on the Workers AI neuron budget).
+export const FAST_MODEL = "@cf/meta/llama-3.1-8b-instruct-fp8-fast";
 
 const TARGET_CHUNK_CHARS = 1200;
 const CHUNK_OVERLAP_CHARS = 150;

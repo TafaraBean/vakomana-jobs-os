@@ -26,8 +26,8 @@ Cross-reference of `VAKOMANA_JOBS_OS.md` (v4.3) against what is actually live at
 | Spec item | Status | Gap |
 | --------- | ------ | --- |
 | §3 KYC tiers 1–4 | **PARTIAL** | Tier is captured and validated (`kyc_tier`, `id_type`, NQF, experience, languages, licence) but **nothing consumes it** — no tier-specific feed or filtering yet. |
-| §4 Corpus Builder — Playwright form fills → D1 personal profile (salary expectation, current CTC, perm/contract, notice period, preferred location/model) | **NOT STARTED** | Those fields do not exist in `kyc_profiles` or anywhere else; there is no Playwright form filler to extract them from. Needs a migration + form/API fields before an auto-apply agent could feed it. |
-| §4 Transparent Intent Agent ("I think you want X because Y from corpus, confidence Z%, source: form date") | **NOT STARTED** | No provenance/confidence structure, no UI component. Also the Day 6 "intent bar". |
+| §4 Corpus Builder — Playwright form fills → D1 personal profile (salary expectation, current CTC, perm/contract, notice period, preferred location/model) | **PARTIAL** | Phase 1a put the fields in `candidate_profile` (`web/migrations/0004_candidate_profile.sql`) behind `/profile`, `GET|PUT /api/profile` and the Profiler agent (`POST /api/profile/extract`), which fills them from the corpus. Still missing: the Playwright form filler and the automatic write-back from job-portal applications. The table exists in local D1; the remote migration still has to be applied. |
+| §4 Transparent Intent Agent ("I think you want X because Y from corpus, confidence Z%, source: form date") | **PARTIAL** | Per-field provenance exists: `candidate_profile.provenance` stores `{ source, confidence, evidence }` and `/profile` prints "corpus · 85% confidence · "quote"" under each value. Still missing: the "I think you want X because Y" sentence, a dated source ("form 12 Dec"), and reuse inside the Day 6 interview prep screen. |
 | §5 Economics — free tier caps, R99 prep pack, R199/mo auto-apply, R799 success fee, affiliate/YouTube fallback | **NOT STARTED** | No entitlements/quota model, no payment integration. The free tier ("3 tailored CVs") implies quota tracking once Tailor ships. |
 | §6 Advisor — gap analysis repo vs JD | **NOT STARTED** | Depends on Tailor's JD ingestion. |
 | §6 CV Tailor | **NOT STARTED** | Same as Day 4. |
@@ -40,23 +40,33 @@ Cross-reference of `VAKOMANA_JOBS_OS.md` (v4.3) against what is actually live at
 
 ## Live routes today
 
-`/`, `/gate`, `/kyc`, `/corpus`, `GET|POST /api/kyc`, `POST|DELETE /api/gate`,
+Deployed: `/`, `/gate`, `/kyc`, `/corpus`, `GET|POST /api/kyc`, `POST|DELETE /api/gate`,
 `GET /api/session`, `POST /api/corpus/upload`, `GET /api/corpus/documents`,
-`POST /api/corpus/query`, `/icon.svg`. Everything else (`/hunter`, `/tailor`,
-`/forecast`, `/interview`, `/dashboard`, `/api/{hunter,tailor,forecast,interview}`)
-returns 404.
+`POST /api/corpus/query`, `/icon.svg`.
+
+In the tree but not deployed yet (needs `cf auth login`, then the `0004` remote
+migration, then `npm run deploy`): `/profile`, `PUT /api/kyc`, `GET|PUT /api/profile`,
+`POST /api/profile/extract`.
+
+Everything else (`/hunter`, `/tailor`, `/forecast`, `/interview`, `/dashboard`,
+`/api/{hunter,tailor,forecast,interview}`) returns 404.
 
 ## Building blocks already in the tree (reuse these)
 
-- `web/app/lib/corpus.ts` — `extractText`, `stripMarkdownPreamble`, `chunkText`, `embedTexts`, `emailPrefix`, `vectorId`, `safeFilename`, `guessMimeType`, `EMBED_MODEL`, `CHAT_MODEL`.
+- `web/app/lib/corpus.ts` — `extractText`, `stripMarkdownPreamble`, `chunkText`, `embedTexts`, `emailPrefix`, `vectorId`, `safeFilename`, `guessMimeType`, `EMBED_MODEL`, `CHAT_MODEL`, `FAST_MODEL`.
+- `web/app/lib/profile.ts` — candidate profile helpers (`getProfileRow`, `upsertProfile`, `rowToProfile`, `extractJsonObject`, `clampConfidence`, `asStringList`, `CONTRACT_PREFERENCES`, `WORK_MODELS`) for Tailor / Interview to read the same profile.
 - Retrieval is currently inline in `web/app/api/corpus/query/route.ts` (embed → `VECTORS.query({ topK: 50 })` → keep `emailPrefix` matches → join `corpus_chunks` → top 5). Extract it into `web/app/lib/retrieve.ts` so Tailor, Advisor and Interview reuse the same path instead of duplicating it.
 - `web/app/lib/session.ts` — `getSessionEmail`, `normaliseEmail` for auth on any new route.
 
 ## Schema that does not exist yet
 
+`candidate_profile` (`web/migrations/0004_candidate_profile.sql`) now covers the
+`personal_profile` idea: salary expectation, current CTC, perm/contract preference,
+notice period, preferred locations, work model, skills, plus a `provenance` JSON column
+(`{ source, confidence, evidence }` per field).
+
 | Table (proposed) | For |
 | ---------------- | --- |
-| `personal_profile` (or extra columns on `kyc_profiles`) | salary expectation, current CTC, perm/contract preference, notice period, preferred locations, work model, `source`, `updated_at` |
 | `jobs` | scraped listings: source, external id, url, title, company, location, posted date, first/last seen, description, dedupe hash, tier tags |
 | `job_history` (`role_frequency`) | company / role / month / count for COUNT+MONTH forecasting |
 | `tailored_documents` | email, job, CV + cover in R2, created_at (also the free-tier quota counter) |
@@ -76,7 +86,7 @@ returns 404.
 ## Suggested order of work
 
 1. **Nav/dashboard shell** (`/dashboard` + shared header) so every new module has a home on `/`.
-2. **Migration 0004 — `personal_profile`** fields + KYC form additions (unblocks Corpus Builder and the intent agent), plus **0005 — `jobs` / `job_history`**.
+2. **Migration 0004 — `personal_profile`** — **done as `0004_candidate_profile.sql`** (fields + provenance + `/profile` + `GET|PUT /api/profile` + `POST /api/profile/extract`). Next: **`0005` — `jobs` / `job_history`**.
 3. **Tailor (Day 4)** — pure RAG, no external dependency, reuses `lib/retrieve.ts`; biggest visible value.
 4. **Hunter (Day 3)** — scraper in `scraper/` + cron + `POST /api/ingest/jobs` + `/hunter` feed filtered by `kyc_tier`.
 5. **Forecast board (Day 5)** — COUNT+MONTH from `job_history`.
